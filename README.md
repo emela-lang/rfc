@@ -73,27 +73,27 @@ Merging a pull request that adds a proposal adopts it. Any Core member may merge
 
 ### 4. Rejection and withdrawal
 
-- A pull request is rejected when two members of the Core team other than its author comment `/reject` followed by the reasons. The bot closes it and keeps the proposal, with `status: rejected` and the reasons in "Decision", in `proposals/rejected/<slug>.md`.
+- A pull request is rejected when two members of the Core team other than its author comment `/reject` followed by the reasons. The `Reject` workflow closes it and keeps the proposal, with `status: rejected` and the reasons in "Decision", in `proposals/rejected/<slug>.md`.
 - The language's author (Allianaab2m) rejects a pull request alone with `/reject`.
 - A pull request closed without `/reject` (withdrawn by its author) records nothing.
 
 ### 5. Veto
 
-The language's author keeps the right to veto an adopted proposal until it is `implemented`. The author comments `/veto` followed by the reasons on the merged pull request. The bot then:
+The language's author keeps the right to veto an adopted proposal until it is `implemented`. The author comments `/veto` followed by the reasons on the merged pull request. The `Veto` workflow then:
 
 - moves the proposal to `proposals/vetoed/<slug>.md` with `status: vetoed` and the reasons in "Decision"
-- opens a pull request in emela-lang/emela that reverts the transcription of its changes to `spec/`
+- opens a pull request in emela-lang/emela with the label `rfc-veto` that reverts the transcription of its changes to `spec/` (or closes the transcription when it is not merged yet)
 - closes the implementation issue as not planned
 
 When the implementation already depends on the change, the revert of `spec/` does not apply and is done by hand together with the implementation. A proposal that is `implemented` is not vetoed; reversing it takes a new proposal.
 
 ### 6. After adoption
 
-When a pull request that adds a proposal is merged, emela-bot:
+When a pull request that adds a proposal is merged, emela-bot (the `Adopted` workflow):
 
 1. writes `status: accepted`, `pr` and `decided` into the proposal, and the approving reviews (their authors and bodies) into "Decision", on `main` of this repository
 2. opens a pull request in emela-lang/emela with the label `rfc-transcription` that applies the same changes to `spec/` (`git apply --3way`) and adds an entry to `spec/history.md`, and adds it to the merge queue. The transcription is not reviewed again: it is the diff the Core team approved. Its commit is authored by emela-bot, with the author of the proposal's pull request in a `Co-authored-by` trailer
-3. when the transcription is merged, opens an issue `Implement: <title>` in emela-lang/emela with the label `implementation`, and writes it into `implementation` of the proposal
+3. when the transcription is merged, the `RFC implementation issue` workflow of emela-lang/emela opens an issue `Implement: <title>` in emela-lang/emela with the label `implementation`, and writes it into `implementation` of the proposal
 
 When the changes do not apply (`spec/` of emela-lang/emela changed the same lines after the proposal was opened), the transcription fails and is applied by hand. Do it soon: the copy of `spec/` is not updated while a transcription is open (see "The copy of `spec/`"), so new proposals are written against a stale copy. When two transcriptions change `spec/history.md` at once, one of them conflicts; run the workflow again by hand with the pull request's number.
 
@@ -104,14 +104,14 @@ The new proposal, its adoption, rejection and veto are posted to Discord.
 - The person who implements the proposal, who may not be its author, assigns themselves to the implementation issue. An issue with no assignee is open for anyone to take.
 - The proposal is implemented following `spec/` (the `emela-implement` skill). Its pull request starts its description with `Implements: emela-lang/rfc/proposals/<slug>.md`.
 - A proposal implemented as an experimental feature (`[intro.experimental]`) stays `accepted`, and its implementation issue stays open: the pull request refers to the issue with `Refs #<issue>`, not `Closes`. The pull request that makes it stable closes the issue.
-- When the implementation issue is closed as completed, emela-bot sets the proposal's `status` to `implemented`.
+- When the implementation issue is closed as completed, the `RFC implemented` workflow of emela-lang/emela sets the proposal's `status` to `implemented`.
 
 ## The copy of `spec/`
 
 `spec/` of emela-lang/emela is the specification; `spec/` here is its copy.
 
 - Only pull requests that add a proposal and emela-bot change `spec/` here. A change of the specification that needs no proposal is made in emela-lang/emela.
-- When `spec/` changes on `main` of emela-lang/emela, emela-bot pushes it to `main` here.
+- When `spec/` changes on `main` of emela-lang/emela, the `RFC sync` workflow there pushes it to `main` here.
 - While a transcription (`rfc-transcription`) is open, the copy is not updated; otherwise an adopted change would be overwritten by the specification that does not have it yet. The merge of the transcription updates the copy.
 
 ## Status

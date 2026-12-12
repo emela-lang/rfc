@@ -1,0 +1,190 @@
+name: Veto
+
+# The language's author vetoes an adopted proposal (README.md, "Veto") with a comment on its merged
+# pull request:
+#
+#   /veto
+#   <the reasons>
+#
+# `spec veto` moves the proposal to `proposals/vetoed/` with the reasons after the record of its
+# adoption, which fails unless it is `accepted` (an `implemented` proposal is not vetoed). Then the
+# transcription to emela-lang/emela is reverted in a pull request with the label `rfc-veto` (or
+# closed, when it is not merged yet), the implementation issue is closed as not planned, and the
+# veto is posted to Discord. Comments from anyone else are ignored.
+
+on:
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: veto-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  veto:
+    if: >-
+      github.event.issue.pull_request &&
+      contains(github.event.issue.labels.*.name, 'proposal') &&
+      github.event.comment.user.login == 'Allianaab2m' &&
+      startsWith(github.event.comment.body, '/veto')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Read the command
+        id: command
+        env:
+          BODY: ${{ github.event.comment.body }}
+          CREATED: ${{ github.event.comment.created_at }}
+        run: |
+          first="$(printf '%s\n' "$BODY" | head -n1 | tr -d '\r' | xargs)"
+          if [ "$first" != /veto ]; then echo "not a command: $first"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          printf '%s\n' "$BODY" | tail -n +2 | tr -d '\r' > "$RUNNER_TEMP/reasons.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/reasons.md"; then
+            echo "::error::write the reasons after /veto"
+            exit 1
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo "date=$(TZ=Asia/Tokyo date -d "$CREATED" +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: "Mint token (GitHub App: emela-bot)"
+        if: steps.command.outputs.ok == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: emela-lang
+          repositories: rfc,emela
+
+      - uses: actions/checkout@v7
+        if: steps.command.outputs.ok == 'true'
+        with:
+          ref: main
+          path: rfc
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+
+      - uses: actions/checkout@v7
+        if: steps.command.outputs.ok == 'true'
+        with:
+          repository: emela-lang/emela
+          ref: main
+          path: emela
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+
+      - uses: emela-lang/setup-emela@v1
+        if: steps.command.outputs.ok == 'true'
+        with:
+          version: 0.29.0
+
+      - name: Record the veto
+        if: steps.command.outputs.ok == 'true'
+        id: record
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          DATE: ${{ steps.command.outputs.date }}
+        run: |
+          cd rfc
+          if [ "$(gh pr view "$PR" --repo "$REPO" --json mergedAt --jq '.mergedAt // empty')" = "" ]; then
+            echo "::error::#$PR is not merged; to stop a proposal under review, use /reject or request changes"
+            exit 1
+          fi
+          slug="$(basename "$(.github/scripts/proposal-of.sh "$PR")" .md)"
+          issue="$(sed -n '/^---$/,/^---$/s/^implementation:[[:space:]]*emela-lang\/emela#\([0-9]*\).*/\1/p' "proposals/$slug.md" 2>/dev/null | head -n1)"
+          emela run ../emela/tools/spec -- --root . veto "$slug" "$RUNNER_TEMP/reasons.md" "$DATE"
+          .github/scripts/bot-git.sh
+          git add -A proposals
+          git commit -m "docs(proposal): $slug の拒否を記録する" -m "#$PR"
+          git push origin HEAD:main
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+
+      - name: Revert the transcription
+        if: steps.command.outputs.ok == 'true'
+        id: revert
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          PR: ${{ github.event.issue.number }}
+          SLUG: ${{ steps.record.outputs.slug }}
+        run: |
+          gh pr list --repo emela-lang/emela --head "rfc-transcription/$SLUG" --state all \
+            --json number,state,mergeCommit > "$RUNNER_TEMP/transcription.json"
+          open="$(jq -r 'map(select(.state == "OPEN")) | .[0].number // empty' "$RUNNER_TEMP/transcription.json")"
+          merged="$(jq -r 'map(select(.state == "MERGED")) | .[0].mergeCommit.oid // empty' "$RUNNER_TEMP/transcription.json")"
+          if [ -n "$open" ]; then
+            gh pr close "$open" --repo emela-lang/emela --comment "The proposal was vetoed in emela-lang/rfc#$PR."
+            echo "result=closed emela-lang/emela#$open" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$merged" ]; then
+            echo "result=no transcription" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cd emela
+          branch="rfc-veto/$SLUG"
+          git switch -c "$branch"
+          ../rfc/.github/scripts/bot-git.sh
+          # A merge commit is reverted against its first parent.
+          mainline=()
+          if [ "$(git rev-list --parents -n1 "$merged" | wc -w)" -gt 2 ]; then mainline=(-m 1); fi
+          if ! git revert --no-edit "${mainline[@]}" "$merged"; then
+            echo "result=REVERT FAILED: the implementation already depends on the change; revert spec/ by hand" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git commit --amend -m "docs(spec): 拒否された $SLUG の転記を戻す" -m "emela-lang/rfc#$PR で拒否された．"
+          git push --force origin "HEAD:$branch"
+          gh label create rfc-veto --repo emela-lang/emela --color B60205 \
+            --description "Reverts the transcription of a vetoed proposal of emela-lang/rfc" 2>/dev/null || true
+          url="$(gh pr create --repo emela-lang/emela --base main --head "$branch" --label rfc-veto \
+            --title "docs(spec): 拒否された $SLUG の転記を戻す" \
+            --body "Reverts the transcription of \`proposals/$SLUG.md\`, vetoed in emela-lang/rfc#$PR. Opened by the \`Veto\` workflow of emela-lang/rfc.")"
+          echo "result=reverted in $url" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Add the revert to the merge queue
+        if: steps.revert.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: emela-lang/emela
+        run: emela/scripts/ci/enqueue.sh "${{ steps.revert.outputs.url }}" "${{ steps.revert.outputs.head }}"
+
+      - name: Close the implementation issue
+        if: steps.command.outputs.ok == 'true' && steps.record.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE: ${{ steps.record.outputs.issue }}
+          PR: ${{ github.event.issue.number }}
+        run: |
+          gh issue close "$ISSUE" --repo emela-lang/emela --reason "not planned" \
+            --comment "The proposal was vetoed in emela-lang/rfc#$PR."
+
+      - name: Report and post the veto
+        if: steps.command.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          WEBHOOK: ${{ secrets.DISCORD_PROPOSAL_WEBHOOK }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          TITLE: ${{ github.event.issue.title }}
+          URL: ${{ github.event.issue.html_url }}
+          SLUG: ${{ steps.record.outputs.slug }}
+          RESULT: ${{ steps.revert.outputs.result }}
+        run: |
+          gh pr comment "$PR" --repo "$REPO" --body "Vetoed. The proposal is kept in \`proposals/vetoed/$SLUG.md\`. The transcription: $RESULT."
+          rfc/.github/scripts/discord.sh "Vetoed: ${TITLE#proposal: }" "$URL" "$(tr '\n' ' ' < "$RUNNER_TEMP/reasons.md")" 12189699 "$SLUG" "#$PR"
+
+      - name: Report a failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: gh pr comment "$PR" --repo "$REPO" --body "Recording the veto failed. See $RUN"

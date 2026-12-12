@@ -1,0 +1,210 @@
+name: Adopted
+
+# Records the adoption of a proposal when its pull request (label `proposal`) is merged, and
+# transcribes its change to emela-lang/emela (README.md, "After adoption"):
+#
+# 1. `spec accept` sets `status: accepted`, `pr` and `decided`, and writes the approving reviews of
+#    the Core team into "Decision", on main of this repository.
+# 2. The change the pull request made to spec/ is applied to spec/ of emela-lang/emela, with an
+#    entry in spec/history.md (`spec history`), in a pull request with the label
+#    `rfc-transcription` on the branch `rfc-transcription/<slug>`, which is added to the merge
+#    queue. Its commit is emela-bot's, with the author of the proposal as a co-author. The
+#    `RFC implementation issue` workflow of emela-lang/emela opens the implementation issue when it
+#    is merged.
+# 3. The adoption is posted to Discord.
+#
+# `workflow_dispatch` runs it again for a pull request, for example when the transcription did not
+# apply; a step already done is skipped.
+
+on:
+  # `pull_request_target` so that a pull request from a fork is recorded too. The job runs the
+  # default branch's code; the merged proposal is read as data.
+  pull_request_target:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The number of the proposal's pull request
+        required: true
+
+concurrency:
+  group: adopted
+  cancel-in-progress: false
+
+jobs:
+  adopted:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged &&
+       contains(github.event.pull_request.labels.*.name, 'proposal'))
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: "Mint token (GitHub App: emela-bot)"
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: emela-lang
+          repositories: rfc,emela
+
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: rfc
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+
+      # The whole history, so that `git apply --3way` finds the blobs the change was made against.
+      - uses: actions/checkout@v7
+        with:
+          repository: emela-lang/emela
+          ref: main
+          path: emela
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: true
+
+      - uses: emela-lang/setup-emela@v1
+        with:
+          version: 0.29.0
+
+      - name: Find the proposal
+        id: find
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          cd rfc
+          gh pr view "$PR" --repo "$REPO" --json mergedAt,mergeCommit,title,url,author \
+            > "$RUNNER_TEMP/pr.json"
+          if [ "$(jq -r '.mergedAt // empty' "$RUNNER_TEMP/pr.json")" = "" ]; then
+            echo "::error::#$PR is not merged"
+            exit 1
+          fi
+          file="$(.github/scripts/proposal-of.sh "$PR")"
+          {
+            echo "pr=$PR"
+            echo "slug=$(basename "$file" .md)"
+            echo "merge=$(jq -r .mergeCommit.oid "$RUNNER_TEMP/pr.json")"
+            echo "date=$(TZ=Asia/Tokyo date -d "$(jq -r .mergedAt "$RUNNER_TEMP/pr.json")" +%F)"
+            echo "author=$(jq -r .author.login "$RUNNER_TEMP/pr.json")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Record the adoption
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.find.outputs.pr }}
+          SLUG: ${{ steps.find.outputs.slug }}
+          DATE: ${{ steps.find.outputs.date }}
+        run: |
+          cd rfc
+          if grep -qx 'status: accepted' "proposals/$SLUG.md"; then
+            echo "the adoption is already recorded"
+            exit 0
+          fi
+          core() {
+            case "$(gh api "repos/$REPO/collaborators/$1/permission" --jq .permission 2>/dev/null)" in
+              admin|maintain|write) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          # The approvals that adopted it: the last review of each member of the Core team, when it
+          # is an approval.
+          gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | select(.state != "COMMENTED") | {login: .user.login, state: .state, body: (.body // "")} | @json' \
+            | jq -s -r 'group_by(.login) | map(last) | map(select(.state == "APPROVED")) | .[] | @json' \
+            > "$RUNNER_TEMP/reviews"
+          : > "$RUNNER_TEMP/approvals"
+          while read -r line; do
+            core "$(jq -r .login <<< "$line")" && echo "$line" >> "$RUNNER_TEMP/approvals"
+          done < "$RUNNER_TEMP/reviews"
+          {
+            echo "Approved by $(jq -s -r 'map(.login) | join(" and ")' "$RUNNER_TEMP/approvals")."
+            jq -s -r '.[] | select(.body | test("\\S")) | "\n" + .login + ":\n\n" + (.body | gsub("\r"; "") | gsub("^\\s+|\\s+$"; ""))' \
+              "$RUNNER_TEMP/approvals"
+          } > "$RUNNER_TEMP/decision.md"
+          emela run ../emela/tools/spec -- --root . accept "$SLUG" "$RUNNER_TEMP/decision.md" "$DATE" "$PR"
+          emela run ../emela/tools/spec -- --root . check
+          .github/scripts/bot-git.sh
+          git add "proposals/$SLUG.md"
+          git commit -m "docs(proposal): $SLUG の採択を記録する" -m "#$PR"
+          git push origin HEAD:main
+
+      - name: Transcribe the change to emela-lang/emela
+        id: transcribe
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          PR: ${{ steps.find.outputs.pr }}
+          SLUG: ${{ steps.find.outputs.slug }}
+          DATE: ${{ steps.find.outputs.date }}
+          MERGE: ${{ steps.find.outputs.merge }}
+          AUTHOR: ${{ steps.find.outputs.author }}
+        run: |
+          branch="rfc-transcription/$SLUG"
+          existing="$(gh pr list --repo emela-lang/emela --head "$branch" --state all --json url,state \
+            --jq 'map(select(.state != "CLOSED")) | .[0].url // empty')"
+          if [ -n "$existing" ]; then
+            echo "the transcription exists: $existing"
+            echo "url=$existing" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git -C rfc diff "$MERGE^" "$MERGE" -- spec > "$RUNNER_TEMP/spec.patch"
+          cd emela
+          git switch -c "$branch"
+          git apply --3way "$RUNNER_TEMP/spec.patch"
+          emela run tools/spec -- --root . history "../rfc/proposals/$SLUG.md" "$DATE" "emela-lang/rfc#$PR"
+          emela run tools/spec -- --root . check
+          ../rfc/.github/scripts/bot-git.sh
+          id="$(gh api "users/$AUTHOR" --jq .id)"
+          git add spec
+          git commit -m "docs(spec): $SLUG を emela-lang/rfc から転記する" \
+            -m "emela-lang/rfc#$PR で採択された proposal の spec/ の変更を写す．" \
+            -m "Co-authored-by: $AUTHOR <$id+$AUTHOR@users.noreply.github.com>"
+          git push --force origin "HEAD:$branch"
+          gh label create rfc-transcription --repo emela-lang/emela --color C5DEF5 \
+            --description "Transcribes an adopted proposal of emela-lang/rfc to spec/" 2>/dev/null || true
+          url="$(gh pr create --repo emela-lang/emela --base main --head "$branch" --label rfc-transcription \
+            --title "docs(spec): $SLUG を emela-lang/rfc から転記する" \
+            --body "Transcribes the change to \`spec/\` of [\`proposals/$SLUG.md\`](https://github.com/emela-lang/rfc/blob/main/proposals/$SLUG.md), adopted in emela-lang/rfc#$PR. Opened and merged by the \`Adopted\` workflow of emela-lang/rfc; the change was reviewed there.")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Add the transcription to the merge queue
+        if: steps.transcribe.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: emela-lang/emela
+          URL: ${{ steps.transcribe.outputs.url }}
+          HEAD_OID: ${{ steps.transcribe.outputs.head }}
+          PR: ${{ steps.find.outputs.pr }}
+        run: |
+          gh pr comment "$PR" --repo emela-lang/rfc --body "Adopted. The change to \`spec/\` is transcribed in $URL."
+          emela/scripts/ci/enqueue.sh "$URL" "$HEAD_OID"
+
+      - name: Post the adoption
+        if: steps.transcribe.outputs.head != ''
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_PROPOSAL_WEBHOOK }}
+          PR: ${{ steps.find.outputs.pr }}
+          SLUG: ${{ steps.find.outputs.slug }}
+        run: |
+          title="$(jq -r .title "$RUNNER_TEMP/pr.json")"
+          url="$(jq -r .url "$RUNNER_TEMP/pr.json")"
+          summary="$(sed -n '/^## Summary$/,/^## /{/^## /d;p}' "rfc/proposals/$SLUG.md" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')"
+          rfc/.github/scripts/discord.sh "Accepted: ${title#proposal: }" "$url" "$summary" 952342 "$SLUG" "#$PR"
+
+      - name: Report a failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh pr comment "$PR" --repo emela-lang/rfc --body "Recording the adoption or transcribing it failed. See $RUN. When the transcription does not apply, apply it by hand, or run this workflow again with the pull request's number."
