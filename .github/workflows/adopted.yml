@@ -4,7 +4,8 @@ name: Adopted
 # transcribes its change to emela-lang/emela (README.md, "After adoption"):
 #
 # 1. `spec accept` sets `status: accepted`, `pr` and `decided`, and writes the approving reviews of
-#    the Core team into "Decision", on main of this repository.
+#    the Core team into "Decision", on main of this repository. When the language's author merged
+#    it without two approvals, "Decision" says so.
 # 2. The change the pull request made to spec/ is applied to spec/ of emela-lang/emela, with an
 #    entry in spec/history.md (`spec history`), in a pull request with the label
 #    `rfc-transcription` on the branch `rfc-transcription/<slug>`, which is added to the merge
@@ -79,7 +80,7 @@ jobs:
           PR: ${{ github.event.pull_request.number || inputs.pr }}
         run: |
           cd rfc
-          gh pr view "$PR" --repo "$REPO" --json mergedAt,mergeCommit,title,url,author \
+          gh pr view "$PR" --repo "$REPO" --json mergedAt,mergedBy,mergeCommit,title,url,author \
             > "$RUNNER_TEMP/pr.json"
           if [ "$(jq -r '.mergedAt // empty' "$RUNNER_TEMP/pr.json")" = "" ]; then
             echo "::error::#$PR is not merged"
@@ -124,8 +125,18 @@ jobs:
           while read -r line; do
             core "$(jq -r .login <<< "$line")" && echo "$line" >> "$RUNNER_TEMP/approvals"
           done < "$RUNNER_TEMP/reviews"
+          # The language's author may merge without two approvals (a bypass of the ruleset); the
+          # Decision then names who merged it, and the approvals there were.
+          approvers="$(jq -s -r 'map(.login) | join(" and ")' "$RUNNER_TEMP/approvals")"
+          count="$(jq -s 'length' "$RUNNER_TEMP/approvals")"
           {
-            echo "Approved by $(jq -s -r 'map(.login) | join(" and ")' "$RUNNER_TEMP/approvals")."
+            if [ "$count" -ge 2 ]; then
+              echo "Approved by $approvers."
+            else
+              line="Adopted by $(jq -r .mergedBy.login "$RUNNER_TEMP/pr.json") without the approvals of two members of the Core team."
+              [ "$count" -eq 1 ] && line="$line Approved by $approvers."
+              echo "$line"
+            fi
             jq -s -r '.[] | select(.body | test("\\S")) | "\n" + .login + ":\n\n" + (.body | gsub("\r"; "") | gsub("^\\s+|\\s+$"; ""))' \
               "$RUNNER_TEMP/approvals"
           } > "$RUNNER_TEMP/decision.md"

@@ -71,6 +71,8 @@ The pull request is merged when two members of the [Core team](https://github.co
 
 Merging a pull request that adds a proposal adopts it. Any Core member may merge once the conditions hold.
 
+The language's author (Allianaab2m) may merge a pull request without waiting for these conditions, by bypassing the ruleset; for a proposal, this adopts it alone, and "Decision" records that it was adopted without two approvals. The bypass is meant for pull requests that maintain this repository (workflows, the template, this file) and for urgent cases. A proposal normally waits for the approvals.
+
 ### 4. Rejection and withdrawal
 
 - A pull request is rejected when two members of the Core team other than its author comment `/reject` followed by the reasons. The `Reject` workflow closes it and keeps the proposal, with `status: rejected` and the reasons in "Decision", in `proposals/rejected/<slug>.md`.

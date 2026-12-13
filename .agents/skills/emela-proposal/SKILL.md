@@ -88,7 +88,7 @@ When a member of the Core team asks you to review a proposal's pull request (by 
 
 ## 4. After the decision
 
-Two approvals from the Core team and a merge adopt the proposal; two `/reject` from the Core team, or one from the language's author, reject it; the language's author may `/veto` an adopted proposal until it is `implemented` (`README.md`). The workflows record each of these. Nothing is left for you to do. Do not approve, reject or veto, and do not set `status` yourself.
+Two approvals from the Core team and a merge adopt the proposal (the language's author may also merge it alone, bypassing the ruleset); two `/reject` from the Core team, or one from the language's author, reject it; the language's author may `/veto` an adopted proposal until it is `implemented` (`README.md`). The workflows record each of these. Nothing is left for you to do. Do not approve, reject or veto, and do not set `status` yourself.
 
 If recording the adoption or the transcription failed, tell the person you work for: the transcription is applied by hand, or the `Adopted` workflow is run again with the pull request's number.
 
