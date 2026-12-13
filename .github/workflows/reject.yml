@@ -35,7 +35,7 @@ jobs:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: emela-lang
-          repositories: rfc
+          repositories: ${{ github.event.repository.name }}
 
       - name: Count the rejections
         id: count
@@ -84,14 +84,6 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: true
 
-      - uses: actions/checkout@v7
-        if: steps.count.outputs.rejected == 'true'
-        with:
-          repository: emela-lang/emela
-          path: .emela
-          sparse-checkout: tools/spec
-          persist-credentials: false
-
       - uses: emela-lang/setup-emela@v1
         if: steps.count.outputs.rejected == 'true'
         with:
@@ -117,7 +109,7 @@ jobs:
             "$RUNNER_TEMP/counted" > "$RUNNER_TEMP/reasons.md"
           last="$(jq -s -r 'map(.created_at) | max' "$RUNNER_TEMP/counted")"
           date="$(TZ=Asia/Tokyo date -d "$last" +%F)"
-          emela run .emela/tools/spec -- --root . reject "$RUNNER_TEMP/proposal/$slug.md" "$RUNNER_TEMP/reasons.md" "$date" "$PR" \
+          emela run tools/spec -- --root . reject "$RUNNER_TEMP/proposal/$slug.md" "$RUNNER_TEMP/reasons.md" "$date" "$PR" \
             | tee "$RUNNER_TEMP/out"
           path="$(sed -n 's/^recorded the rejection in //p' "$RUNNER_TEMP/out")"
           .github/scripts/bot-git.sh
