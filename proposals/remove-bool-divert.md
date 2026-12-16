@@ -77,7 +77,7 @@ A name bound between two conditions is bound in a block that is the right operan
 
 ### Syntax
 
-Unchanged. Postfix `!` and `?` keep their grammar and precedence (`[grammar.expr]`, `[fn.operator]`).
+Unchanged. Postfix `!` and `?` keep their grammar and precedence (`[grammar.expr]`, `[fn.operator]`). `[fn.operator]` drops the example `count > 0!`, which parses as `count > (0!)`: it showed a reading to avoid when `(count > 0)!` was a form that typed, and without `!` on a `Bool` it is only `!` on an `Int` (E3204). The examples on `Option` (`!flag_opt!`, `x == opt!`) stay.
 
 ### Meaning
 
