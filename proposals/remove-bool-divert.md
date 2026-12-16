@@ -12,7 +12,7 @@ related: [ensure]
 
 ## Summary
 
-Removes `Bool` from the experimental feature `option-error-operators` (`[intro.experimental]`): postfix `!` no longer applies to a `Bool`, postfix `?` no longer converts `Bool.Unmet` into `Bool`, and the error `Bool.Unmet` is removed from the module `Bool`. Postfix `!` applies to `Option` and `Result`, and `expr?` converts only `Option.Missing` into `Option`. A condition that fails with an error is written with `if` (`if !cond { fail e }`) or an ensure statement (`ensure cond instead { fail e }`). A conjunction is written with `&&` or `List.all`. E3206 and E3207, which only `Bool.Unmet` could raise, are retired. When this proposal was written, no release had the feature: 0.29.2 adds it, and the latest release was 0.29.1.
+Removes `Bool` from the experimental feature `option-error-operators` (`[intro.experimental]`): postfix `!` applies only to `Option` and `Result`, `expr?` converts only `Option.Missing` into `Option`, and the error `Bool.Unmet` is removed, with E3206 and E3207, which exist only for it. A condition that fails with a given error is written with `if` (`if !cond { fail e }`) or an ensure statement (`ensure cond instead { fail e }`), and a conjunction with `&&` or `List.all`.
 
 ## Motivation
 
@@ -65,12 +65,13 @@ fn all_positive(xs: List[Int]) -> Bool {
 }
 ```
 
-A statement that binds a name between two conditions is a block in the right operand of `&&`: `a && { y = f(); g(y) }`. Without `!` on a `Bool`, nothing raises `Bool.Unmet` for `?` to rejoin, so `?` on `Bool.Unmet` goes with it.
+A name bound between two conditions is bound in a block that is the right operand of `&&`. Without `!` on a `Bool`, nothing raises `Bool.Unmet` for `?` to rejoin, so `?` on `Bool.Unmet` goes with it.
 
 ### What `Bool` costs the pair
 
 - The operand of `!` on a `Bool` is usually a comparison or a negation, which binds more loosely than postfix `!` (`[fn.operator]`). It needs parentheses (`(count > 0)!`, `(!is_empty)!`), `count > 0!` reads as `count > (0!)` (E3204), and `!flag!` mixes unary negation and postfix `!` on the same type. The help of E3204 for a comparison, and the helps of E3001 for `!(flag!)` and for `x == opt!`, exist for these forms.
 - `expr?` has two results, `Option` or `Bool`, chosen by which of two errors the operand raises. A block that raises both is E3206, and a `Bool` result requires an operand of type `()` (E3207).
+- Because that choice depends on the error set of the operand, the type of `expr?` is known only once the error sets of the definition are solved, after its types are inferred. An expression that needs the type earlier cannot see it: `xs.map(|x| x!)?.is_some()` is E3005 in the current implementation, and needs a type annotation. Without `Bool`, an operand of type `A` gives `expr?` the type `Option[A]` at once.
 
 ## Proposal
 
@@ -102,7 +103,7 @@ In `[type.rules]`:
 - [ ] `E3206`, `E3207`: retired. Their numbers are not reused (`[diag]`)
 - [ ] `W3203`: only `Option.Missing`. The help is ``= help: return `Option`, or turn it into a named error with `escape` ``
 - [ ] `E3001`: the help that suggests `(!flag)!` for `!(flag!)` is removed. The help for a comparison whose right operand is a postfix operator suggests the parenthesized comparison only for `?` and `?T?` (`(x == e)?T?`), since `(x == opt)!` applies `!` to a `Bool`
-- [ ] `E1109`: in a module that does not enable `option-error-operators`, the names not found are `Result`, `Ok`, `Err` and `Option.Missing`
+- [ ] `E2101`, `E2102`: in a module that does not enable `option-error-operators`, the names not found are `Result`, `Ok`, `Err` and `Option.Missing` (the item on E1109 under the table of `[diag.list]`)
 
 ## Compatibility
 
@@ -113,10 +114,11 @@ In `[type.rules]`:
 ## Implementation
 
 - `core/bool.emel`: remove `pub error Unmet`.
-- Name resolution and lowering: remove the built-in name `Bool.Unmet` and the lowering of `!` on a `Bool` and of `?` on `Bool.Unmet`.
-- Type checker: `!` on a `Bool` is E3204; `?` looks only for `Option.Missing`; remove E3206 and E3207; W3203 and its help look only for `Option.Missing`; remove the help of E3204 and the helps of E3001 as above.
-- Tests: replace the cases with `Bool.Unmet` (type checker, driver diagnostics, the Wasm parity and C programs of `option-error-operators`) with cases that `!` on a `Bool` and `Bool.Unmet` are rejected.
-- `fallback-operators` (emela-lang/spec#14), under review, refers to `Bool.Unmet` and E3206. Whichever of the two lands later revises those passages.
+- Name resolution (`emela-resolve`) and lowering (`emela-core`): remove the built-in name `Bool.Unmet` and the lowering of `!` on a `Bool` and of `?` on `Bool.Unmet`.
+- Type checker (`emela-types`): `!` on a `Bool` is E3204; `e?` has the type `Option[A]` as soon as `e` has the type `A`, so the result of `e?` is no longer deferred until E is solved, and the E3005 above goes away; `?` looks only for `Option.Missing`; remove E3206 and E3207; W3203 looks only for `Option.Missing`.
+- Diagnostics (`emela-driver`): remove the help of E3204 and the helps of E3001 as above, and change the help of W3203.
+- Tests: replace the cases with `Bool.Unmet` in `emela-types` (operators), `emela-core` (lowering) and `emela-driver` (diagnostics and Wasm parity), their snapshots, and the C program of `option-error-operators`, with cases that `!` on a `Bool` and `Bool.Unmet` are rejected.
+- `fallback-operators` (emela-lang/spec#14), under review, refers to `Bool.Unmet` and E3206 in its text, and changes the help of W3203 and the row of `option-error-operators` in `[intro.experimental]`, which this proposal also changes. Whichever of the two lands later revises those passages.
 
 ## Alternatives
 
