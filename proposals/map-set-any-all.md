@@ -114,6 +114,4 @@ Additive. A user module that defines its own `any` or `all` is not affected, bec
 
 ## Open questions
 
-- The parameters of the predicate of Map: the key and the value `fn(K, V) -> Bool` (proposed above), or the value alone `fn(V) -> Bool` (in Alternatives).
-
 ## Decision
